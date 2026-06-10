@@ -2,7 +2,12 @@
 
 import { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 
+// ---------------------------------------------------------------------------
+// Constantes e helpers
+// ---------------------------------------------------------------------------
 const COLUNAS = [
   ["data_evento", "Data do encontro"],
   ["tipo_registro", "Tipo"],
@@ -23,6 +28,11 @@ const COLUNAS = [
 function fmtHabilidades(arr) {
   if (!Array.isArray(arr) || arr.length === 0) return "";
   return arr.map((h) => `${h.codigo} — ${h.descricao}`).join(" | ");
+}
+
+function codHabilidades(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return "";
+  return arr.map((h) => h.codigo).join(", ");
 }
 
 function paraLinha(r) {
@@ -54,8 +64,7 @@ function csvDe(registros) {
       return '"' + v.replace(/"/g, '""') + '"';
     }).join(";");
   });
-  // BOM para o Excel reconhecer acentuação
-  return "\uFEFF" + [head.join(";"), ...linhas].join("\r\n");
+  return "﻿" + [head.join(";"), ...linhas].join("\r\n");
 }
 
 function baixar(nome, conteudo, tipo) {
@@ -69,7 +78,12 @@ function baixar(nome, conteudo, tipo) {
 }
 
 function nomeArquivo(s) {
-  return (s || "sem-escola").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase();
+  return (s || "sem-escola")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-zA-Z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .toLowerCase();
 }
 
 function abaSegura(s, usados) {
@@ -80,6 +94,117 @@ function abaSegura(s, usados) {
   return nome;
 }
 
+// ---------------------------------------------------------------------------
+// Agrupamento por área
+// ---------------------------------------------------------------------------
+function agruparPorArea(lista) {
+  const m = new Map();
+  for (const r of lista) {
+    const area = (r.componente_area || "").trim() || "Sem área definida";
+    if (!m.has(area)) m.set(area, []);
+    m.get(area).push(r);
+  }
+  return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
+}
+
+// ---------------------------------------------------------------------------
+// Geração de PDF
+// ---------------------------------------------------------------------------
+const COR_HEADER = [30, 80, 160];   // azul SRE
+const COR_AREA   = [240, 245, 255]; // fundo leve por seção de área
+
+function construirPDF(porEscola) {
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const largura = doc.internal.pageSize.getWidth();
+  const dataGeracao = new Date().toLocaleString("pt-BR");
+
+  let primeiraEscola = true;
+
+  for (const [escola, lista] of porEscola) {
+    if (!primeiraEscola) doc.addPage();
+    primeiraEscola = false;
+
+    // --- Cabeçalho da escola ---
+    doc.setFillColor(...COR_HEADER);
+    doc.rect(0, 0, largura, 18, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(13);
+    doc.setFont("helvetica", "bold");
+    doc.text(escola, 10, 12);
+    doc.setFontSize(8);
+    doc.setFont("helvetica", "normal");
+    doc.text(`Gerado em ${dataGeracao}`, largura - 10, 12, { align: "right" });
+    doc.setTextColor(0, 0, 0);
+
+    let cursorY = 24;
+
+    const porArea = agruparPorArea(lista);
+
+    for (const [area, regs] of porArea) {
+      // --- Título da área ---
+      if (cursorY > 170) {
+        doc.addPage();
+        cursorY = 15;
+      }
+
+      doc.setFontSize(10);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(30, 80, 160);
+      doc.text(`▸ ${area}`, 10, cursorY);
+      doc.setTextColor(0, 0, 0);
+      doc.setFont("helvetica", "normal");
+      cursorY += 4;
+
+      const linhas = regs.map((r) => [
+        r.nome || "",
+        r.funcao || "",
+        r.series_anos || "",
+        r.turmas || "",
+        codHabilidades(r.habilidades_bncc) || (r.habilidades_bncc_texto || ""),
+        codHabilidades(r.habilidades_computacao),
+        r.tipo_registro || "",
+        r.data_evento || "",
+        r.tema || "",
+        r.observacoes || "",
+      ]);
+
+      autoTable(doc, {
+        startY: cursorY,
+        head: [[
+          "Nome", "Função", "Séries/Anos", "Turmas",
+          "Habilidades BNCC", "Comp.",
+          "Tipo", "Data", "Tema", "Observações",
+        ]],
+        body: linhas,
+        styles: { fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
+        headStyles: { fillColor: COR_HEADER, textColor: 255, fontStyle: "bold", fontSize: 7 },
+        alternateRowStyles: { fillColor: [248, 250, 255] },
+        columnStyles: {
+          0: { cellWidth: 38 },  // Nome
+          1: { cellWidth: 26 },  // Função
+          2: { cellWidth: 20 },  // Séries
+          3: { cellWidth: 16 },  // Turmas
+          4: { cellWidth: 48 },  // Hab BNCC
+          5: { cellWidth: 20 },  // Comp
+          6: { cellWidth: 18 },  // Tipo
+          7: { cellWidth: 20 },  // Data
+          8: { cellWidth: 40 },  // Tema
+          9: { cellWidth: "auto" }, // Obs
+        },
+        margin: { left: 10, right: 10 },
+        didDrawPage: () => {},
+      });
+
+      cursorY = doc.lastAutoTable.finalY + 8;
+    }
+  }
+
+  return doc;
+}
+
+// ---------------------------------------------------------------------------
+// Componente
+// ---------------------------------------------------------------------------
 export default function Admin() {
   const [senha, setSenha] = useState("");
   const [autenticado, setAutenticado] = useState(false);
@@ -138,14 +263,15 @@ export default function Admin() {
     return Array.from(m.entries()).sort((a, b) => a[0].localeCompare(b[0], "pt-BR"));
   }, [registros]);
 
+  // --- CSV ---
   function baixarTudoCSV() {
     baixar("cadastros-todos.csv", csvDe(registros), "text/csv;charset=utf-8");
   }
-
   function baixarEscolaCSV(escola, lista) {
     baixar("cadastros-" + nomeArquivo(escola) + ".csv", csvDe(lista), "text/csv;charset=utf-8");
   }
 
+  // --- Excel ---
   function baixarExcelPorEscola() {
     const wb = XLSX.utils.book_new();
     const usados = new Set();
@@ -162,6 +288,19 @@ export default function Admin() {
     XLSX.writeFile(wb, "cadastros-por-escola.xlsx");
   }
 
+  // --- PDF ---
+  function baixarTudoPDF() {
+    const doc = construirPDF(porEscola);
+    doc.save("cadastros-todos.pdf");
+  }
+  function baixarEscolaPDF(escola, lista) {
+    const doc = construirPDF([[escola, lista]]);
+    doc.save(`cadastros-${nomeArquivo(escola)}.pdf`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tela de login
+  // ---------------------------------------------------------------------------
   if (!autenticado) {
     return (
       <main className="wrap">
@@ -200,11 +339,14 @@ export default function Admin() {
   const totalFormacoes = registros.filter((r) => r.tipo_registro === "Formação").length;
   const totalInformes = registros.filter((r) => r.tipo_registro === "Informe").length;
 
+  // ---------------------------------------------------------------------------
+  // Painel principal
+  // ---------------------------------------------------------------------------
   return (
     <main className="wrap">
       <div className="intro">
         <h2 className="display">Painel do administrador</h2>
-        <p>Consulte os cadastros e exporte as listas — agrupadas automaticamente por escola.</p>
+        <p>Consulte os cadastros e exporte as listas — agrupadas por escola e área.</p>
       </div>
 
       {erro && <div className="banner err">{erro}</div>}
@@ -216,12 +358,16 @@ export default function Admin() {
         <div className="stat"><div className="n">{totalInformes}</div><div className="l">Informes</div></div>
       </div>
 
+      {/* Exportações gerais */}
       <div className="actions" style={{ borderRadius: 12, border: "1px solid var(--border)", marginBottom: 20 }}>
         <button className="btn btn-primary" onClick={baixarExcelPorEscola} disabled={!registros.length}>
-          Baixar Excel (uma aba por escola)
+          Excel por escola
+        </button>
+        <button className="btn btn-primary" onClick={baixarTudoPDF} disabled={!registros.length}>
+          PDF geral (todas as escolas)
         </button>
         <button className="btn btn-ghost" onClick={baixarTudoCSV} disabled={!registros.length}>
-          Baixar CSV (todos)
+          CSV (todos)
         </button>
         <button className="btn btn-ghost" onClick={() => carregar(senha)}>
           {carregando ? "Atualizando…" : "Atualizar"}
@@ -232,56 +378,76 @@ export default function Admin() {
         <div className="card"><div className="section">Ainda não há cadastros registrados.</div></div>
       )}
 
-      {porEscola.map(([escola, lista]) => (
-        <div className="school-block" key={escola}>
-          <div className="school-head">
-            <span className="name">{escola}</span>
-            <span className="count">{lista.length} {lista.length === 1 ? "participante" : "participantes"}</span>
-            <span className="grow" />
-            <button className="btn btn-ghost btn-sm" onClick={() => baixarEscolaCSV(escola, lista)}>
-              Baixar CSV desta escola
-            </button>
+      {/* Blocos por escola */}
+      {porEscola.map(([escola, lista]) => {
+        const porArea = agruparPorArea(lista);
+        return (
+          <div className="school-block" key={escola}>
+            <div className="school-head">
+              <span className="name">{escola}</span>
+              <span className="count">{lista.length} {lista.length === 1 ? "participante" : "participantes"}</span>
+              <span className="grow" />
+              <button className="btn btn-primary btn-sm" onClick={() => baixarEscolaPDF(escola, lista)}>
+                PDF por área
+              </button>
+              <button className="btn btn-ghost btn-sm" onClick={() => baixarEscolaCSV(escola, lista)}>
+                CSV
+              </button>
+            </div>
+
+            {/* Participantes agrupados por área */}
+            {porArea.map(([area, regs]) => (
+              <div key={area} style={{ marginBottom: 12 }}>
+                <div style={{
+                  padding: "6px 14px",
+                  background: "var(--surface-2, #f0f5ff)",
+                  borderLeft: "3px solid var(--accent, #1e50a0)",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: "var(--accent, #1e50a0)",
+                }}>
+                  {area} <span style={{ fontWeight: 400, color: "var(--text-2, #666)" }}>— {regs.length} {regs.length === 1 ? "participante" : "participantes"}</span>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Nome</th><th>Função</th><th>Séries</th><th>Turmas</th>
+                        <th>Habilidades BNCC</th><th>Computação</th><th>Tema</th><th>Data</th><th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {regs.map((r) => {
+                        const codBncc = Array.isArray(r.habilidades_bncc) && r.habilidades_bncc.length
+                          ? r.habilidades_bncc.map((h) => h.codigo).join(", ")
+                          : (r.habilidades_bncc_texto || "");
+                        const codComp = Array.isArray(r.habilidades_computacao)
+                          ? r.habilidades_computacao.map((h) => h.codigo).join(", ")
+                          : "";
+                        return (
+                          <tr key={r.id}>
+                            <td>{r.nome}</td>
+                            <td>{r.funcao || "—"}</td>
+                            <td>{r.series_anos || "—"}</td>
+                            <td>{r.turmas || "—"}</td>
+                            <td className="codes">{codBncc || "—"}</td>
+                            <td className="codes">{codComp || "—"}</td>
+                            <td>{r.tema || "—"}</td>
+                            <td>{r.data_evento || "—"}</td>
+                            <td>
+                              <button className="btn btn-ghost btn-sm" onClick={() => excluir(r.id)} title="Excluir">✕</button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
           </div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Nome</th><th>Função</th><th>Componente/Área</th>
-                  <th>Séries</th><th>Turmas</th><th>Habilidades BNCC</th>
-                  <th>Computação</th><th>Tema</th><th>Data</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {lista.map((r) => {
-                  const l = paraLinha(r);
-                  const codBncc = Array.isArray(r.habilidades_bncc) && r.habilidades_bncc.length
-                    ? r.habilidades_bncc.map((h) => h.codigo).join(", ")
-                    : (r.habilidades_bncc_texto || "");
-                  const codComp = Array.isArray(r.habilidades_computacao)
-                    ? r.habilidades_computacao.map((h) => h.codigo).join(", ")
-                    : "";
-                  return (
-                    <tr key={r.id}>
-                      <td>{r.nome}</td>
-                      <td>{r.funcao || "—"}</td>
-                      <td>{r.componente_area || "—"}</td>
-                      <td>{r.series_anos || "—"}</td>
-                      <td>{r.turmas || "—"}</td>
-                      <td className="codes">{codBncc || "—"}</td>
-                      <td className="codes">{codComp || "—"}</td>
-                      <td>{r.tema || "—"}</td>
-                      <td>{l.data_evento || "—"}</td>
-                      <td>
-                        <button className="btn btn-ghost btn-sm" onClick={() => excluir(r.id)} title="Excluir">✕</button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ))}
+        );
+      })}
 
       <p className="foot"><a href="/">← Voltar ao formulário de cadastro</a></p>
     </main>
